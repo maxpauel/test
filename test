@@ -1,0 +1,402 @@
+## cd /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/
+
+## for prefix in $(ls *.fastq.gz | cut -d '_' -f 1 | sort -u); do
+##   cat "${prefix}"_*.fastq.gz > "${prefix}.fastq.gz"
+## done
+
+
+
+## for file in *.fastq.gz; do
+##    echo -n "$file: " >> read_counts.txt
+##     zcat "$file" | wc -l | awk '{print $1/4}' >> read_counts.txt
+## done
+
+cd /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/Fastq/
+# Loop through each FASTQ file and run Trimmomatic
+for input_file in *.fastq.gz; do
+    # Define output filename (replace .fastq.gz with .trimmed.fastq.gz)
+    output_file="/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/Fastq_trimmed/${input_file%.fastq.gz}.trimmed.fastq.gz"
+    
+    # Run Trimmomatic and save output to log
+    echo "Processing $input_file..." >> trimmomatic.log
+    java -jar /usr/share/java/trimmomatic.jar SE \
+        -threads 10 \
+        "$input_file" \
+        "$output_file" \
+        ILLUMINACLIP:/media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/adapters.fa:2:30:10 \
+        LEADING:3 \
+        TRAILING:3 \
+        SLIDINGWINDOW:4:15 \
+        MINLEN:15 >> trimmomatic.log 2>&1
+    echo "-----------------------------------" >> trimmomatic.log
+done
+
+# reformat trimmomatic log
+grep -E '^Processing|^Input Reads' ./trimmomatic.log > ./trimmed_summary.tsv
+
+cd /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/
+
+
+
+# prepare mature homo sapiens fasta
+### awk '/^>/ && /Homo sapiens/ {print; getline; gsub(/U/, "T"); print}' /media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/mature.fa > /media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature.fa
+
+### hisat2-build /media/maxpauel/6372EF8A3B0879C1/miRNA/fasta/Homo_sapiens.GRCh38.dna.primary_assembly.miRNAmasked_genome.fasta /media/maxpauel/6372EF8A3B0879C1/miRNA/hisat2_index_primiRNAinGenome/index
+### bowtie-build /media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature.fa /media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature_index/index
+
+mkdir -p reads_le30 reads_gt30  # Create output directories
+
+for fq in ./Fastq_trimmed/*.fastq.gz; do
+    # Get base filename without extension
+    base=$(basename "$fq" .fastq.gz)
+    
+    # Process ≤30bp reads
+    bioawk -c fastx '{ if(length($seq) <= 30) { print "@"$name" "$comment"\n"$seq"\n+\n"$qual } }' "$fq" | \
+    gzip > "reads_le30/${base}_le30.fastq.gz"
+
+seqtk seq -A reads_le30/${base}_le30.fastq.gz | awk 'NR%4==2 {print length($0)}' > reads_le30/${base}_le30.read_lengths.txt
+
+    
+    # Process >30bp reads
+    bioawk -c fastx '{ if(length($seq) > 30) { print "@"$name" "$comment"\n"$seq"\n+\n"$qual } }' "$fq" | \
+    gzip > "reads_gt30/${base}_gt30.fastq.gz"
+
+seqtk seq -A reads_gt30/${base}_gt30.fastq.gz | awk 'NR%4==2 {print length($0)}' > reads_gt30/${base}_gt30.read_lengths.txt    
+    echo "Processed $fq"
+done
+
+ht_index='/media/maxpauel/6372EF8A3B0879C1/miRNA/hisat2_index_primiRNAinGenome/index'
+path_in='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/reads_le30/'
+path_out='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_primary_miRNA/'
+for i in $path_in/*.fastq.gz; do {
+res_file=${i%.fastq.gz*}.sam
+res_file=${res_file/$path_in/}
+res_file=$path_out$res_file
+
+hisat2 -p 12 -x $ht_index -U $i  -S $res_file \
+--rna-strandness F \
+--known-splicesite-infile /media/maxpauel/01B5FA3D077CA3E9/Dry_immersion/GRCh38.104.splicesites.txt \
+--summary-file ${res_file%.fastq.gz*}.txt;
+
+samtools view -@ 12 -bSo ${res_file%.sam*}.bam $res_file;
+samtools sort -@ 12 ${res_file%.sam*}.bam -o ${res_file%.sam*}.sorted.bam;
+samtools index ${res_file%.sam*}.sorted.bam;
+rm $res_file;
+rm ${res_file%.sam*}.bam;
+} ; done
+
+
+samtools merge -@ 12 ./bam_primary_miRNA/merged.bam ./bam_primary_miRNA/*.bam
+samtools sort -@ 12 -o ./bam_primary_miRNA/merged.sorted.bam  ./bam_primary_miRNA/merged.bam
+samtools index ./bam_primary_miRNA/merged.sorted.bam
+rm  ./bam_primary_miRNA/merged.bam
+
+hisat2-build /media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature.fa /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/Hisat2_HS.mature/Hisat2_HS.mature
+ht_index='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/Hisat2_HS.mature/Hisat2_HS.mature'
+path_in='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/reads_le30/'
+path_out='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA/'
+for i in $path_in/*.fastq.gz; do {
+res_file=${i%.fastq.gz*}.sam
+res_file=${res_file/$path_in/}
+res_file=$path_out$res_file
+
+hisat2 -p 12 -x $ht_index -U $i  -S $res_file \
+--rna-strandness F \
+--summary-file ${res_file%.fastq.gz*}.txt;
+
+samtools view -@ 12 -bSo ${res_file%.sam*}.bam $res_file;
+samtools sort -@ 12 ${res_file%.sam*}.bam -o ${res_file%.sam*}.sorted.bam;
+samtools index ${res_file%.sam*}.sorted.bam;
+rm $res_file;
+rm ${res_file%.sam*}.bam;
+} ; done
+
+
+samtools merge -@ 12 ./bam_mature_miRNA/merged.bam ./bam_mature_miRNA/*.bam
+samtools sort -@ 12 -o ./bam_mature_miRNA/merged.sorted.bam  ./bam_mature_miRNA/merged.bam
+samtools index ./bam_mature_miRNA/merged.sorted.bam
+rm  ./bam_mature_miRNA/merged.bam
+
+
+
+ht_index='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/Hisat2_HS.mature/Hisat2_HS.mature'
+path_in='/media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/Fastq_trimmed/reads_le30/'
+path_out='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA_old_run/'
+for i in $path_in/*.fastq.gz; do {
+res_file=${i%.fastq.gz*}.sam
+res_file=${res_file/$path_in/}
+res_file=$path_out$res_file
+
+hisat2 -p 12 -x $ht_index -U $i  -S $res_file \
+--rna-strandness F \
+--summary-file ${res_file%.fastq.gz*}.txt;
+
+samtools view -@ 12 -bSo ${res_file%.sam*}.bam $res_file;
+samtools sort -@ 12 ${res_file%.sam*}.bam -o ${res_file%.sam*}.sorted.bam;
+samtools index ${res_file%.sam*}.sorted.bam;
+rm $res_file;
+rm ${res_file%.sam*}.bam;
+} ; done
+
+
+samtools merge -@ 12 ./bam_mature_miRNA_old_run/merged.bam ./bam_mature_miRNA_old_run/*.bam
+samtools sort -@ 12 -o ./bam_mature_miRNA_old_run/merged.sorted.bam  ./bam_mature_miRNA_old_run/merged.bam
+samtools index ./bam_mature_miRNA_old_run/merged.sorted.bam
+rm  ./bam_mature_miRNA_old_run/merged.bam
+
+
+
+
+
+
+
+ls ./bam_primary_miRNA/*.bam > ./bam_primary_miRNA/bam_list_1.txt # записать содержимое папки в файл
+R
+library(Rsubread) # подключить библиотеку
+files=readLines('/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_primary_miRNA/bam_list_1.txt') # читаем список bam файлов
+# считаем риды
+a=featureCounts(files,
+isGTFAnnotationFile = TRUE,
+annot.ext ='/media/maxpauel/6372EF8A3B0879C1/miRNA/DEGs/hsa_enslike.gff3',
+GTF.featureType="miRNA",
+GTF.attrType="Name",
+strandSpecific=1,
+countMultiMappingReads=T,
+allowMultiOverlap=F,
+nthreads=12, minOverlap=9)
+# записываем результат в файл
+
+write.table(a[[1]],'/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/DEGs/counts_1_multi.txt',quote=F,sep='\t',row.names=T)
+#write.table(a[[4]],'/media/maxpauel/6372EF8A3B0879C1/miRNA/DEGs/counts_stat_1.txt',quote=F,sep='\t',row.names=T)
+
+library(Rsubread) # подключить библиотеку
+files=readLines('/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_primary_miRNA/bam_list_1.txt') # читаем список bam файлов
+# считаем риды
+a=featureCounts(files,
+isGTFAnnotationFile = TRUE,
+annot.ext ='/media/maxpauel/6372EF8A3B0879C1/miRNA/DEGs/hsa_enslike.gff3',
+GTF.featureType="miRNA",
+GTF.attrType="Name",
+strandSpecific=1,
+countMultiMappingReads=F,
+allowMultiOverlap=F,
+nthreads=12, minOverlap=9)
+# записываем результат в файл
+
+write.table(a[[1]],'/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/DEGs/counts_1.txt',quote=F,sep='\t',row.names=T)
+
+
+
+
+R
+library(Rsubread) # подключить библиотеку
+files=readLines('/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA_old_run/bam_list_1.txt') # читаем список bam файлов
+# считаем риды
+a=featureCounts(files,
+isGTFAnnotationFile = TRUE,
+annot.ext ='/media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature.gtf',
+GTF.featureType="miRNA",
+GTF.attrType="gene_id",
+strandSpecific=1,
+countMultiMappingReads=T,
+allowMultiOverlap=F,
+nthreads=12, minOverlap=9)
+# записываем результат в файл
+
+write.table(a[[1]],'/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA_old_run/counts_1_multi.txt',quote=F,sep='\t',row.names=T)
+
+
+
+# считаем риды
+a=featureCounts(files,
+isGTFAnnotationFile = TRUE,
+annot.ext ='/media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature.gtf',
+GTF.featureType="miRNA",
+GTF.attrType="gene_id",
+strandSpecific=1,
+countMultiMappingReads=F,
+allowMultiOverlap=F,
+nthreads=12, minOverlap=9)
+# записываем результат в файл
+
+write.table(a[[1]],'/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA_old_run/counts_1.txt',quote=F,sep='\t',row.names=T)
+
+
+files=readLines('/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA/bam_list_1.txt') # читаем список bam файлов
+# считаем риды
+a=featureCounts(files,
+isGTFAnnotationFile = TRUE,
+annot.ext ='/media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature.gtf',
+GTF.featureType="miRNA",
+GTF.attrType="gene_id",
+strandSpecific=1,
+countMultiMappingReads=T,
+allowMultiOverlap=F,
+nthreads=12, minOverlap=9)
+# записываем результат в файл
+
+write.table(a[[1]],'/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA/counts_1_multi.txt',quote=F,sep='\t',row.names=T)
+
+
+
+# считаем риды
+a=featureCounts(files,
+isGTFAnnotationFile = TRUE,
+annot.ext ='/media/maxpauel/01B5FA3D077CA3E9/miRNA_analysis/HS.mature.gtf',
+GTF.featureType="miRNA",
+GTF.attrType="gene_id",
+strandSpecific=1,
+countMultiMappingReads=F,
+allowMultiOverlap=F,
+nthreads=12, minOverlap=9)
+# записываем результат в файл
+
+write.table(a[[1]],'/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_mature_miRNA/counts_1.txt',quote=F,sep='\t',row.names=T)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+cd ./bam_primary_miRNA/
+# extract unmapped reads
+for bam in ./bam_primary_miRNA/*.bam; do
+    # Extract base name (e.g., "sample" from "sample.bam")
+    base="${bam%.bam}"
+    
+    # Extract unmapped reads and convert to FASTQ.GZ
+    samtools view -@ 10 -b -f 4 "$bam" | \
+    samtools fastq - | \
+    gzip > "${base}_unmapped.fastq.gz"
+done
+
+mv ./bam_primary_miRNA/*.fastq.gz ./fastq_unmapped_1
+mv ./fastq_unmapped_1/reads_gt30/*.fastq.gz ./fastq_unmapped_1
+
+cd ./fastq_unmapped_1/
+
+for prefix in $(ls *.fastq.gz | cut -d '_' -f 1 | sort -u); do
+  cat "${prefix}"_*.fastq.gz > "${prefix}.fastq.gz"
+done
+
+
+cd ./bam_genome_1
+
+ht_index='/media/maxpauel/01B5FA3D077CA3E9/Dry_immersion/hisat2/index'
+path_in='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/fastq_unmapped_1/'
+path_out='/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/'
+for i in $path_in/*.fastq.gz; do {
+res_file=${i%.fastq.gz*}.sam
+res_file=${res_file/$path_in/}
+res_file=$path_out$res_file
+
+hisat2 -p 12 -x $ht_index -U $i  -S $res_file \
+--known-splicesite-infile /media/maxpauel/01B5FA3D077CA3E9/Dry_immersion/GRCh38.104.splicesites.txt \
+#--rna-strandness F \
+--summary-file ${i%.fastq.gz*}.txt;
+
+samtools view -@ 10 -bSo ${res_file%.sam*}.bam $res_file;
+samtools sort -@ 10 ${res_file%.sam*}.bam -o ${res_file%.sam*}.sorted.bam;
+rm $res_file;
+rm ${res_file%.sam*}.bam;
+} ; done
+
+samtools merge -@ 12 /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/merged.bam /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/*.bam
+samtools sort -@ 12 -o /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/merged.sorted.bam  /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/merged.bam
+rm  /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/merged.bam
+
+for bam in /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/*.bam; do
+    samtools index "$bam"
+done
+
+
+# Input and output directories
+bam_dir="/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1"
+# Count primary alignments for each BAM
+for bam in "$bam_dir"/*.bam; do
+    count=$(samtools view -F 2304 -c "$bam")
+    echo "$(basename "$bam"): $count primary alignments"
+done > /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/alignment_counts.txt
+
+
+
+cd /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/
+# extract unmapped reads
+for bam in /media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_1/*.bam; do
+    # Extract base name (e.g., "sample" from "sample.bam")
+    base="${bam%.bam}"
+    
+    # Extract unmapped reads and convert to FASTQ.GZ
+    samtools view -@ 10 -b -f 4 "$bam" | \
+    samtools fastq - | \
+    gzip > "${base}_unmapped.fastq.gz"
+done
+
+
+
+
+
+
+# alignment to primary miRNA
+for fq in /media/maxpauel/6372EF8A3B0879C1/miRNA/fastq_unmapped_2/*.fastq.gz; do
+    # Extract base filename (e.g., "sample1" from "sample1.fastq.gz")
+    base=$(basename "$fq" .fastq.gz)
+    
+    # Run Bowtie
+    #bowtie -q -n 2 --best --strata -p 10 -m 1 -S  /media/maxpauel/6372EF8A3B0879C1/miRNA_old/Homo_sapiens_bowtie/Homo_sapiens.GRCh38.dna.primary_assembly \
+    #bowtie -q -n 2 --best --strata -p 10 -a -S /media/maxpauel/6372EF8A3B0879C1/miRNA/bowtie_index_primiRNA/index \
+    bowtie -q -n 2 --best -p 10 -S  /media/maxpauel/6372EF8A3B0879C1/miRNA/bowtie_index_primiRNA/index \
+        <(zcat "$fq") \
+        -S "/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_2/${base}.sam" \
+        2> "/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_2/${base}.summary.txt"
+done
+
+# sam to sorted bam
+for sam in /media/maxpauel/6372EF8A3B0879C1/miRNA/bam_genome_2/*.sam; do
+    base=$(basename "$sam" .sam)
+    
+    # 1. Convert SAM → BAM
+    samtools view -@ 10 -b -o "/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_2/${base}.bam" "$sam" && \
+    
+    # 2. Sort BAM (required for indexing)
+    samtools sort -@ 10 -o "/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_2/${base}.sorted.bam" "/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_2/${base}.bam" && \
+    
+    # 3. Index sorted BAM
+    samtools index "/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_2/${base}.sorted.bam" && \
+    
+    # 4. Cleanup: Remove unsorted BAM and SAM
+    rm -v "/media/maxpauel/6372EF8A3B0879C1/miRNA_old_muscles/bam_genome_2/${base}.bam" "$sam"  
+done
